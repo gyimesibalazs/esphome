@@ -13,12 +13,14 @@
 
 using SPIInterface = spi_host_device_t;
 
-#elif defined(USE_ARDUINO) && !defined(USE_LIBRETINY)
+#elif defined(USE_ARDUINO) && (!defined(USE_LIBRETINY) || defined(USE_SPI_LIBRETINY_HARDWARE))
 
 #include <SPI.h>
 
 #ifdef USE_RP2
 using SPIInterface = SPIClassRP2040 *;
+#elif defined(USE_LN882X)
+using SPIInterface = SPIClassLN882H *;
 #else
 using SPIInterface = SPIClass *;
 #endif
@@ -28,9 +30,9 @@ using SPIInterface = SPIClass *;
 struct device;
 using SPIInterface = const device *;
 
-#elif defined(USE_HOST) || defined(CLANG_TIDY)
+#elif defined(USE_HOST) || defined(USE_LIBRETINY) || defined(CLANG_TIDY)
 
-using SPIInterface = void *;  // Stub for platforms without SPI (e.g., host)
+using SPIInterface = void *;  // Stub for platforms without hardware SPI (e.g., host); LibreTiny: software SPI only
 
 #endif  // USE_ESP32 / USE_ARDUINO
 

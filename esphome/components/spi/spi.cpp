@@ -118,8 +118,9 @@ uint16_t SPIDelegateBitBash::transfer_(uint16_t data, size_t num_bits) {
 }
 #endif  // USE_SPI_SOFTWARE
 
-#if !defined(USE_ESP32) && !defined(USE_ARDUINO) && !defined(USE_ZEPHYR)
-// Stub for unsupported platforms (host, etc.) - hardware SPI is unavailable
+#if (!defined(USE_ESP32) && !defined(USE_ARDUINO) && !defined(USE_ZEPHYR)) || \
+    (defined(USE_LIBRETINY) && !defined(USE_SPI_LIBRETINY_HARDWARE))
+// Stub for unsupported platforms (host, LibreTiny without an SPI library) - hardware SPI is unavailable
 bool SPIComponent::setup_hw_bus_() { return false; }
 
 SPIDelegate *SPIComponent::new_hw_delegate_(uint32_t data_rate, SPIBitOrder bit_order, SPIMode mode, GPIOPin *cs_pin,

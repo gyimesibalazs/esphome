@@ -4,6 +4,7 @@ from typing import Any
 
 from esphome import pins
 import esphome.codegen as cg
+from esphome.components import libretiny
 from esphome.components.esp32 import (
     KEY_ESP32,
     VARIANT_ESP32C2,
@@ -40,6 +41,7 @@ from esphome.const import (
     KEY_VARIANT,
     PLATFORM_ESP32,
     PLATFORM_ESP8266,
+    PLATFORM_LN882X,
     PLATFORM_NRF52,
     PLATFORM_RP2,
     PlatformFramework,
@@ -66,11 +68,16 @@ PLATFORM_SPI_CLOCKS = {
     # peripheral, which isn't used here.
     PLATFORM_NRF52: 8e6,
     PLATFORM_RP2: 62.5e6,
+    # LN882H SPI0: APB0 (40 MHz) divided by 2 .. 256, the software bus is capped likewise
+    PLATFORM_LN882X: 20e6,
 }
 
 # SPIM2 only implements these discrete clock steps - unlike the other platforms
 # it does not derive an arbitrary rate from a divisor of its max clock.
 PLATFORM_NRF52_SPI_RATES = (125e3, 250e3, 500e3, 1e6, 2e6, 4e6, 8e6)
+# LN882H SPI0 runs at the highest of these not above the rate asked for (LibreTiny's SPI library); a device that
+# asks for an in-between rate gets the next lower one, which SPI devices tolerate
+PLATFORM_LN882X_SPI_RATES = tuple(40e6 / 2**n for n in range(8, 0, -1))
 
 MAX_DATA_RATE_ERROR = 0.05  # Max allowable actual data rate difference from requested
 
@@ -108,7 +115,7 @@ def _frequency_validator(value: Any) -> float:
         )
     if value < 1000:
         raise cv.Invalid("The configured SPI data rate must be at least 1000Hz")
-    if platform == PLATFORM_NRF52:
+    if platform in (PLATFORM_NRF52, PLATFORM_LN882X):
         # The step check needs the device's bus, which is only known in final validation
         return value
     divisor = round(frequency / value)
@@ -223,6 +230,8 @@ def get_hw_interface_list() -> list[list[str]]:
         return [["spi"], ["spi1"]]
     if target_platform == PLATFORM_NRF52:
         return [["spi", "spi2"]]
+    if target_platform == PLATFORM_LN882X and libretiny.has_hardware_spi():
+        return [["spi"]]
     return []
 
 
@@ -288,6 +297,14 @@ def validate_hw_pins(spi: ConfigType, index: int = -1) -> bool:
 
     if target_platform == PLATFORM_ESP32:
         return clk_pin_no >= 0
+
+    if target_platform == PLATFORM_LN882X:
+        # SPI0 routes SCK / MOSI / MISO to any pin of the chip, but not to an expander's
+        return libretiny.has_hardware_spi() and all(
+            pins.PIN_SCHEMA_REGISTRY.get_key(spi[key]) == PLATFORM_LN882X
+            for key in (CONF_CLK_PIN, CONF_MOSI_PIN, CONF_MISO_PIN)
+            if key in spi
+        )
 
     if target_platform == PLATFORM_NRF52:
         # Expander pin numbers would be mapped into NRF_PSEL and route the bus to the wrong pads
@@ -401,7 +418,15 @@ SPI_SINGLE_SCHEMA = cv.All(
         }
     ),
     cv.has_at_least_one_key(CONF_MISO_PIN, CONF_MOSI_PIN),
-    cv.only_on([PLATFORM_ESP32, PLATFORM_ESP8266, PLATFORM_NRF52, PLATFORM_RP2]),
+    cv.only_on(
+        [
+            PLATFORM_ESP32,
+            PLATFORM_ESP8266,
+            PLATFORM_LN882X,
+            PLATFORM_NRF52,
+            PLATFORM_RP2,
+        ]
+    ),
 )
 
 
@@ -494,7 +519,11 @@ def _add_nrf52_spi2_overlay(spi: ConfigType) -> None:
 async def to_code(configs: list[ConfigType]) -> None:
     cg.add_define("USE_SPI")
     cg.add_global(spi_ns.using)
-    if CORE.using_arduino and not CORE.is_esp32:
+    if CORE.is_libretiny:
+        # LibreTiny builds its SPI library with the core; as a library dependency PlatformIO would look it up
+        if libretiny.has_hardware_spi():
+            cg.add_define("USE_SPI_LIBRETINY_HARDWARE")
+    elif CORE.using_arduino and not CORE.is_esp32:
         cg.add_library("SPI", None)
     for spi in configs:
         var = cg.new_Pvariable(spi[CONF_ID])
@@ -629,17 +658,32 @@ def _validate_nrf52_hw_data_rate(value: float) -> None:
         )
 
 
+def _validate_ln882x_hw_data_rate(value: float) -> None:
+    lowest = PLATFORM_LN882X_SPI_RATES[0]
+    if value < lowest:
+        raise cv.Invalid(
+            f"The configured SPI data rate ({_render_hz(value)}) is below {_render_hz(lowest)}, "
+            "the lowest rate of the LN882H hardware SPI interface"
+        )
+
+
 def _final_validate(config: Any) -> Any:
     buses = config if isinstance(config, list) else [config]
     software_bus_ids = {
         bus[CONF_ID] for bus in buses if CONF_INTERFACE_INDEX not in bus
     }
-    nrf52_hw_bus_ids = (
-        {bus[CONF_ID] for bus in buses if CONF_INTERFACE_INDEX in bus}
-        if get_target_platform() == PLATFORM_NRF52
-        else set()
-    )
-    if not software_bus_ids and not nrf52_hw_bus_ids:
+    hw_bus_ids = {bus[CONF_ID] for bus in buses if CONF_INTERFACE_INDEX in bus}
+    platform = get_target_platform()
+    nrf52_hw_bus_ids = hw_bus_ids if platform == PLATFORM_NRF52 else set()
+    ln882x_hw_bus_ids = hw_bus_ids if platform == PLATFORM_LN882X else set()
+    if ln882x_hw_bus_ids and any(
+        candidate.get("platform") == "ln882x_spi_led_strip"
+        for candidate, _ in _walk_config(fv.full_config.get())
+    ):
+        raise cv.Invalid(
+            "ln882x_spi_led_strip drives SPI0 itself; use interface: software for this spi bus"
+        )
+    if not software_bus_ids and not nrf52_hw_bus_ids and not ln882x_hw_bus_ids:
         return config
     for candidate, path in _walk_config(fv.full_config.get()):
         if (spi_id := candidate.get(CONF_SPI_ID)) is None:
@@ -653,6 +697,12 @@ def _final_validate(config: Any) -> Any:
         ):
             with cv.prepend_path([cv.ROOT_CONFIG_PATH, *path, CONF_DATA_RATE]):
                 _validate_nrf52_hw_data_rate(data_rate)
+        if (
+            spi_id in ln882x_hw_bus_ids
+            and (data_rate := candidate.get(CONF_DATA_RATE)) is not None
+        ):
+            with cv.prepend_path([cv.ROOT_CONFIG_PATH, *path, CONF_DATA_RATE]):
+                _validate_ln882x_hw_data_rate(data_rate)
     return config
 
 

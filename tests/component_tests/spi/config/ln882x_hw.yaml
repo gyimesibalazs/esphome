@@ -1,0 +1,13 @@
+esphome:
+  name: spi-ln882x
+
+ln882x:
+  board: ln-02
+  framework:
+    version: 1.15.0
+    source: https://github.com/libretiny-eu/libretiny.git
+
+spi:
+  clk_pin: PA11
+  mosi_pin: PB9
+  miso_pin: PB8

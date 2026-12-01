@@ -268,6 +268,17 @@ def has_hardware_i2c() -> bool:
     return False
 
 
+# The same LibreTiny release adds an SPI library (master on SPI0) to LN882H
+LN882H_SPI_VERSION = LN882H_PWM_VERSION
+
+
+def has_hardware_spi() -> bool:
+    """True when the family's Arduino core has an SPI library ESPHome can use: LN882H from LN882H_SPI_VERSION."""
+    if get_libretiny_family() == FAMILY_LN882H:
+        return CORE.framework_version >= LN882H_SPI_VERSION
+    return False
+
+
 def get_i2c_pins(role: str) -> set[int]:
     """Pins of the board that Wire can route I2C0 `role` ("SDA" / "SCL") to; empty for a board without pin data."""
     name = f"WIRE0_{role}"

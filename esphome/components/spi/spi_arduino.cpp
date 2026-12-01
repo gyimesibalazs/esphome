@@ -1,7 +1,7 @@
 #include "spi.h"
 
 namespace esphome::spi {
-#if defined(USE_ARDUINO) && !defined(USE_ESP32)
+#if defined(USE_ARDUINO) && !defined(USE_ESP32) && (!defined(USE_LIBRETINY) || defined(USE_SPI_LIBRETINY_HARDWARE))
 
 ESPHOME_LOG_TAG(TAG, "spi");
 class SPIDelegateHw : public SPIDelegate {
@@ -12,6 +12,10 @@ class SPIDelegateHw : public SPIDelegate {
   void begin_transaction() override {
 #ifdef USE_RP2
     SPISettings const settings(this->data_rate_, static_cast<BitOrder>(this->bit_order_), this->mode_);
+#elif defined(USE_LN882X)
+    // ArduinoCore-API: BitOrder and SPIMode have the values of SPIBitOrder and esphome::spi::SPIMode
+    SPISettings const settings(this->data_rate_, static_cast<BitOrder>(this->bit_order_),
+                               static_cast<arduino::SPIMode>(this->mode_));
 #elif defined(ESP8266)
     // Arduino ESP8266 library has mangled values for SPI modes :-(
     auto mode = (this->mode_ & 0x01) + ((this->mode_ & 0x02) << 3);
@@ -65,7 +69,7 @@ bool SPIComponent::setup_hw_bus_() {
   channel->pins(clk, sdi, sdo, -1);
   channel->begin();
 #endif  // USE_ESP8266
-#ifdef USE_ESP32
+#if defined(USE_ESP32) || defined(USE_LN882X)
   channel->begin(clk, sdi, sdo, -1);
 #endif
 #ifdef USE_RP2
@@ -84,5 +88,5 @@ SPIDelegate *SPIComponent::new_hw_delegate_(uint32_t data_rate, SPIBitOrder bit_
   return new SPIDelegateHw(this->interface_, data_rate, bit_order, mode, cs_pin);  // NOLINT
 }
 
-#endif  // USE_ARDUINO && !USE_ESP32
+#endif  // USE_ARDUINO && !USE_ESP32 && (!USE_LIBRETINY || USE_SPI_LIBRETINY_HARDWARE)
 }  // namespace esphome::spi
