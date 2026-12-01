@@ -279,6 +279,21 @@ def has_hardware_spi() -> bool:
     return False
 
 
+# The same LibreTiny release implements deep sleep (lt_deep_sleep_*) on LN882H
+LN882H_DEEP_SLEEP_VERSION = LN882H_PWM_VERSION
+
+# LN882H pins that can wake the chip from deep sleep (EXT interrupt lines, datasheet 6.6): PA00..PA03, PA05..PA07,
+# PB09 (LibreTiny pin numbers: PAn = n, PBn = 16 + n)
+LN882H_DEEP_SLEEP_WAKEUP_PINS = (0, 1, 2, 3, 5, 6, 7, 25)
+
+
+def has_deep_sleep() -> bool:
+    """True when the family's core has lt_deep_sleep_*: BK72xx, and LN882H from LN882H_DEEP_SLEEP_VERSION."""
+    if get_libretiny_family() == FAMILY_LN882H:
+        return CORE.framework_version >= LN882H_DEEP_SLEEP_VERSION
+    return CORE.is_bk72xx
+
+
 def get_i2c_pins(role: str) -> set[int]:
     """Pins of the board that Wire can route I2C0 `role` ("SDA" / "SCL") to; empty for a board without pin data."""
     name = f"WIRE0_{role}"

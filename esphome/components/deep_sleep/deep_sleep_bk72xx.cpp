@@ -1,4 +1,5 @@
-#ifdef USE_BK72XX
+// BK72xx and LN882x: LibreTiny's lt_deep_sleep_* API
+#if defined(USE_BK72XX) || defined(USE_LN882X)
 
 #include "deep_sleep_component.h"
 #include "esphome/core/log.h"
@@ -7,6 +8,25 @@ namespace esphome::deep_sleep {
 
 ESPHOME_LOG_TAG(TAG, "deep_sleep");
 
+#ifdef USE_LN882X
+// LN882H restarts from ROM on every wake-up, and the chip records no wake-up source: LibreTiny reports any wake-up as
+// SLEEP_RTC and measures the time slept. With only a timer or only pins configured that settles it; with both, a
+// sleep clearly shorter than the configured sleep_duration means a pin (a duration set at run time, by
+// deep_sleep.enter or sleep_until, makes this a guess).
+WakeupCause get_wakeup_cause() {
+  if (lt_get_reboot_reason() != REBOOT_REASON_SLEEP_RTC)
+    return WAKEUP_CAUSE_NONE;
+#if DEEP_SLEEP_WAKEUP_PIN_COUNT == 0
+  return WAKEUP_CAUSE_TIMER;
+#elif !defined(DEEP_SLEEP_SLEEP_DURATION_MS)
+  return WAKEUP_CAUSE_GPIO;
+#else
+  const uint32_t slept = lt_deep_sleep_get_slept_ms();
+  return slept + DEEP_SLEEP_SLEEP_DURATION_MS / 100 < DEEP_SLEEP_SLEEP_DURATION_MS ? WAKEUP_CAUSE_GPIO
+                                                                                   : WAKEUP_CAUSE_TIMER;
+#endif
+}
+#else
 WakeupCause get_wakeup_cause() {
   switch (lt_get_reboot_reason()) {
     case REBOOT_REASON_SLEEP_GPIO:
@@ -19,6 +39,7 @@ WakeupCause get_wakeup_cause() {
       return WAKEUP_CAUSE_NONE;
   }
 }
+#endif  // USE_LN882X
 
 optional<uint32_t> DeepSleepComponent::get_run_duration_() const { return this->run_duration_; }
 
@@ -90,4 +111,4 @@ bool DeepSleepComponent::should_teardown_() { return true; }
 
 }  // namespace esphome::deep_sleep
 
-#endif  // USE_BK72XX
+#endif  // USE_BK72XX || USE_LN882X

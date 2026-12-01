@@ -9,6 +9,11 @@
 #include "soc/soc_caps.h"
 #endif
 
+// LibreTiny families with the lt_deep_sleep_* API and several wake-up pins
+#if defined(USE_BK72XX) || defined(USE_LN882X)
+#define USE_DEEP_SLEEP_LIBRETINY
+#endif
+
 #ifdef USE_TIME
 #include "esphome/components/time/real_time_clock.h"
 #include "esphome/core/time.h"
@@ -18,7 +23,7 @@
 
 namespace esphome::deep_sleep {
 
-#if defined(USE_ESP32) || defined(USE_BK72XX)
+#if defined(USE_ESP32) || defined(USE_DEEP_SLEEP_LIBRETINY)
 
 /** The values of this enum define what should be done if deep sleep is set up with a wakeup pin on the ESP32
  * and the scenario occurs that the wakeup pin is already in the wakeup state.
@@ -34,13 +39,13 @@ enum WakeupPinMode {
 };
 #endif
 
-#if defined(USE_BK72XX)
+#ifdef USE_DEEP_SLEEP_LIBRETINY
 struct WakeUpPinItem {
   InternalGPIOPin *wakeup_pin;
   WakeupPinMode wakeup_pin_mode;
   bool wakeup_level;
 };
-#endif  // USE_BK72XX
+#endif  // USE_DEEP_SLEEP_LIBRETINY
 
 #ifdef USE_ESP32
 #if SOC_PM_SUPPORT_EXT1_WAKEUP
@@ -132,12 +137,12 @@ class DeepSleepComponent final : public Component {
   void set_wakeup_pin_mode(WakeupPinMode wakeup_pin_mode) { this->wakeup_pin_mode_ = wakeup_pin_mode; }
 #endif  // USE_ESP32
 
-#if defined(USE_BK72XX)
+#ifdef USE_DEEP_SLEEP_LIBRETINY
   SLOT_LIST_REQUIRES(DEEP_SLEEP_WAKEUP_PIN_COUNT)
   void add_wakeup_pin(InternalGPIOPin *wakeup_pin, WakeupPinMode wakeup_pin_mode) {
     this->wakeup_pins_.push_back(WakeUpPinItem{wakeup_pin, wakeup_pin_mode, !wakeup_pin->is_inverted()});
   }
-#endif  // USE_BK72XX
+#endif  // USE_DEEP_SLEEP_LIBRETINY
 
 #if defined(USE_ESP32)
 #if SOC_PM_SUPPORT_EXT1_WAKEUP
@@ -185,11 +190,11 @@ class DeepSleepComponent final : public Component {
     this->enable_loop();
   }
 
-#ifdef USE_BK72XX
+#ifdef USE_DEEP_SLEEP_LIBRETINY
   void setup_wakeup_pins_();
   bool pin_prevents_sleep_(WakeUpPinItem &pin_item) const;
   bool get_real_pin_state_(InternalGPIOPin &pin) const { return (pin.digital_read() ^ pin.is_inverted()); }
-#endif  // USE_BK72XX
+#endif  // USE_DEEP_SLEEP_LIBRETINY
 
   optional<uint64_t> sleep_duration_;
 
@@ -209,7 +214,7 @@ class DeepSleepComponent final : public Component {
   optional<uint32_t> run_duration_;
   bool next_enter_deep_sleep_{false};
   bool prevent_{false};
-#ifdef USE_BK72XX
+#ifdef USE_DEEP_SLEEP_LIBRETINY
   // Last, so the inline storage does not push the other members past short load offsets
   [[no_unique_address]] SlotList<WakeUpPinItem, DEEP_SLEEP_WAKEUP_PIN_COUNT> wakeup_pins_;
 #endif

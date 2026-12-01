@@ -1,6 +1,6 @@
 from esphome import automation, core, pins
 import esphome.codegen as cg
-from esphome.components import esp32, time
+from esphome.components import esp32, libretiny, time
 from esphome.components.esp32 import (
     VARIANT_ESP32,
     VARIANT_ESP32C2,
@@ -38,6 +38,7 @@ from esphome.const import (
     PLATFORM_BK72XX,
     PLATFORM_ESP32,
     PLATFORM_ESP8266,
+    PLATFORM_LN882X,
     PLATFORM_NRF52,
     PlatformFramework,
 )
@@ -201,8 +202,10 @@ def validate_config(config: ConfigType) -> ConfigType:
     wakeup_pins = config.get(CONF_WAKEUP_PIN)
     has_pin_mode = CONF_WAKEUP_PIN_MODE in config
     multiple_pins = wakeup_pins is not None and len(wakeup_pins) > 1
-    # wakeup_pin is limited to ESP32 and BK72XX, and only BK72XX accepts a list
-    if not CORE.is_bk72xx:
+    if CORE.is_ln882x:
+        _validate_ln882x(config)
+    # wakeup_pin is limited to ESP32, BK72XX and LN882X, and only the LibreTiny ones accept a list
+    if not (CORE.is_bk72xx or CORE.is_ln882x):
         if multiple_pins:
             raise cv.Invalid(
                 "ESP32 does not support multiple entries for 'wakeup_pin'",
@@ -232,6 +235,20 @@ def validate_config(config: ConfigType) -> ConfigType:
     return config
 
 
+def _validate_ln882x(config: ConfigType) -> None:
+    if not libretiny.has_deep_sleep():
+        raise cv.Invalid(
+            f"Deep sleep on LN882H needs LibreTiny {libretiny.LN882H_DEEP_SLEEP_VERSION} or later"
+        )
+    for i, item in enumerate(config.get(CONF_WAKEUP_PIN, [])):
+        if item[CONF_PIN][CONF_NUMBER] not in libretiny.LN882H_DEEP_SLEEP_WAKEUP_PINS:
+            raise cv.Invalid(
+                "This pin cannot wake LN882H from deep sleep; "
+                "use one of PA00, PA01, PA02, PA03, PA05, PA06, PA07, PB09",
+                path=[CONF_WAKEUP_PIN, i, CONF_PIN],
+            )
+
+
 def _validate_ex1_wakeup_mode(value: str) -> str:
     if value == "ALL_LOW":
         esp32.only_on_variant(supported=[VARIANT_ESP32], msg_prefix="ALL_LOW")(value)
@@ -256,6 +273,11 @@ def _validate_sleep_duration(value: core.TimePeriod) -> core.TimePeriod:
         max_duration = core.TimePeriod(hours=36)
         if value > max_duration:
             raise cv.Invalid("'sleep_duration' cannot be more than 36 hours on BK72XX")
+    elif CORE.is_ln882x:
+        # the sleep timer has 47 bits of ns
+        max_duration = core.TimePeriod(hours=39)
+        if value > max_duration:
+            raise cv.Invalid("'sleep_duration' cannot be more than 39 hours on LN882X")
     elif CORE.using_zephyr:
         max_duration = core.TimePeriod(days=49)
         if value > max_duration:
@@ -338,11 +360,11 @@ CONFIG_SCHEMA = cv.All(
                 _validate_sleep_duration,
             ),
             cv.Optional(CONF_WAKEUP_PIN): cv.All(
-                cv.only_on([PLATFORM_ESP32, PLATFORM_BK72XX]),
+                cv.only_on([PLATFORM_ESP32, PLATFORM_BK72XX, PLATFORM_LN882X]),
                 validate_wakeup_pin,
             ),
             cv.Optional(CONF_WAKEUP_PIN_MODE): cv.All(
-                cv.only_on([PLATFORM_ESP32, PLATFORM_BK72XX]),
+                cv.only_on([PLATFORM_ESP32, PLATFORM_BK72XX, PLATFORM_LN882X]),
                 cv.enum(WAKEUP_PIN_MODES, upper=True),
             ),
             cv.Optional(CONF_ESP32_EXT1_WAKEUP): cv.All(
@@ -364,7 +386,9 @@ CONFIG_SCHEMA = cv.All(
                 ),
             ),
             cv.Optional(CONF_ON_WAKE): cv.All(
-                cv.only_on([PLATFORM_ESP32, PLATFORM_ESP8266, PLATFORM_BK72XX]),
+                cv.only_on(
+                    [PLATFORM_ESP32, PLATFORM_ESP8266, PLATFORM_BK72XX, PLATFORM_LN882X]
+                ),
                 automation.validate_automation(
                     {cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(WakeCallback)}
                 ),
@@ -384,7 +408,15 @@ CONFIG_SCHEMA = cv.All(
             ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
-    cv.only_on([PLATFORM_ESP32, PLATFORM_ESP8266, PLATFORM_BK72XX, PLATFORM_NRF52]),
+    cv.only_on(
+        [
+            PLATFORM_ESP32,
+            PLATFORM_ESP8266,
+            PLATFORM_BK72XX,
+            PLATFORM_LN882X,
+            PLATFORM_NRF52,
+        ]
+    ),
     cv.key_requires(CONF_WAKEUP_PIN_MODE, CONF_WAKEUP_PIN),
     validate_config,
 )
@@ -395,7 +427,13 @@ async def to_code(config: ConfigType) -> None:
     await cg.register_component(var, config)
 
     cg.add_optional(var.set_sleep_duration, config.get(CONF_SLEEP_DURATION))
-    if CORE.is_bk72xx:
+    if CORE.is_ln882x and CONF_SLEEP_DURATION in config:
+        # the wake-up cause compares the time slept with it (deep_sleep_bk72xx.cpp)
+        cg.add_define(
+            "DEEP_SLEEP_SLEEP_DURATION_MS",
+            config[CONF_SLEEP_DURATION].total_milliseconds,
+        )
+    if CORE.is_bk72xx or CORE.is_ln882x:
         wakeup_pins = config.get(CONF_WAKEUP_PIN, [])
         cg.add_define("DEEP_SLEEP_WAKEUP_PIN_COUNT", len(wakeup_pins))
         for item in wakeup_pins:
@@ -537,6 +575,9 @@ FILTER_SOURCE_FILES = filter_source_files_from_platform(
             PlatformFramework.ESP32_IDF,
         },
         "deep_sleep_esp8266.cpp": {PlatformFramework.ESP8266_ARDUINO},
-        "deep_sleep_bk72xx.cpp": {PlatformFramework.BK72XX_ARDUINO},
+        "deep_sleep_bk72xx.cpp": {
+            PlatformFramework.BK72XX_ARDUINO,
+            PlatformFramework.LN882X_ARDUINO,
+        },
     }
 )

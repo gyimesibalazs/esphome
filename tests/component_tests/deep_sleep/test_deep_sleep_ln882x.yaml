@@ -1,0 +1,16 @@
+esphome:
+  name: test
+
+ln882x:
+  board: ln-02
+  framework:
+    version: 1.15.0
+    source: https://github.com/libretiny-eu/libretiny.git
+
+deep_sleep:
+  id: deepsleep
+  sleep_duration: 1min
+  wakeup_pin:
+    - pin: PB09
+    - pin: PA00
+      wakeup_pin_mode: INVERT_WAKEUP
