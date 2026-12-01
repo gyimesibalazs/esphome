@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(USE_ARDUINO) && !defined(USE_ESP32) && !defined(USE_LIBRETINY)
+#if defined(USE_ARDUINO) && !defined(USE_ESP32) && (!defined(USE_LIBRETINY) || defined(USE_LN882X))
 
 #include <Wire.h>
 #include "esphome/core/component.h"
@@ -59,4 +59,4 @@ class ArduinoI2CBus final : public InternalI2CBus, public Component {
 
 }  // namespace esphome::i2c
 
-#endif  // defined(USE_ARDUINO) && !defined(USE_ESP32)
+#endif  // defined(USE_ARDUINO) && !defined(USE_ESP32) && (!defined(USE_LIBRETINY) || defined(USE_LN882X))

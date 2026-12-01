@@ -1,0 +1,14 @@
+esphome:
+  name: wire-ln882x
+
+ln882x:
+  board: ln-02
+  framework:
+    version: 1.15.0
+    source: https://github.com/libretiny-eu/libretiny.git
+
+i2c:
+  sda: PA11
+  scl: PB9
+  frequency: 400kHz
+  timeout: 5ms

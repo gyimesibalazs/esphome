@@ -1,7 +1,8 @@
-#if defined(USE_ARDUINO) && !defined(USE_ESP32) && !defined(USE_LIBRETINY)
+#if defined(USE_ARDUINO) && !defined(USE_ESP32) && (!defined(USE_LIBRETINY) || defined(USE_LN882X))
 
 #include "i2c_bus_arduino.h"
 #include <Arduino.h>
+#include <algorithm>
 #include <cstring>
 #include "esphome/core/application.h"
 #include "esphome/core/helpers.h"
@@ -25,6 +26,8 @@ void ArduinoI2CBus::setup() {
   // RP2040 datasheet Table 2 (section 1.4.3): https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf
   // RP2350 datasheet Table 7 (section 9.4): https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf
   this->wire_ = (this->sda_pin_ / 2) % 2 == 0 ? &Wire : &Wire1;
+#elif defined(USE_LN882X)
+  this->wire_ = &Wire;  // one I2C controller; Wire routes it to the pins given to begin()
 #endif
 
   this->set_pins_and_clock_();
@@ -51,6 +54,9 @@ void ArduinoI2CBus::set_pins_and_clock_() {
 #elif defined(USE_RP2)
     // https://github.com/earlephilhower/ArduinoCore-API/blob/e37df85425e0ac020bfad226d927f9b00d2e0fb7/api/Stream.h
     this->wire_->setTimeout(this->timeout_ / 1000);  // unit: ms
+#elif defined(USE_LN882X)
+    // the longest wait for one bus event (a flag of the controller), unit: ms
+    this->wire_->setTimeout(std::max<uint32_t>(this->timeout_ / 1000, 1));
 #endif
   }
   this->wire_->setClock(this->frequency_);
@@ -68,6 +74,8 @@ void ArduinoI2CBus::dump_config() {
     ESP_LOGCONFIG(TAG, "  Timeout: %u us", this->timeout_);
 #elif defined(USE_RP2)
     ESP_LOGCONFIG(TAG, "  Timeout: %u ms", this->timeout_ / 1000);
+#elif defined(USE_LN882X)
+    ESP_LOGCONFIG(TAG, "  Timeout: %u ms", std::max<uint32_t>(this->timeout_ / 1000, 1));
 #endif
   }
   switch (this->recovery_result_) {
@@ -90,6 +98,8 @@ static constexpr size_t WIRE_TRANSFER_MAX = I2C_BUFFER_LENGTH;
 static constexpr size_t WIRE_TRANSFER_MAX = BUFFER_LENGTH;  // older cores name it only this way
 #elif defined(USE_RP2)
 static constexpr size_t WIRE_TRANSFER_MAX = WIRE_BUFFER_SIZE;
+#elif defined(USE_LN882X)
+static constexpr size_t WIRE_TRANSFER_MAX = SERIAL_BUFFER_SIZE;  // Wire's TX and RX buffers are RingBuffers
 #endif
 
 ErrorCode ArduinoI2CBus::transfer_(uint8_t address, const uint8_t *prefix, size_t prefix_len,
@@ -265,4 +275,4 @@ void ArduinoI2CBus::recover_() {
 }
 }  // namespace esphome::i2c
 
-#endif  // defined(USE_ARDUINO) && !defined(USE_ESP32)
+#endif  // defined(USE_ARDUINO) && !defined(USE_ESP32) && (!defined(USE_LIBRETINY) || defined(USE_LN882X))

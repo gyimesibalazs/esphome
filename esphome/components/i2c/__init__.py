@@ -6,7 +6,7 @@ from typing import Any
 
 from esphome import pins
 import esphome.codegen as cg
-from esphome.components import esp32
+from esphome.components import esp32, libretiny
 from esphome.components.esp32 import (
     VARIANT_ESP32,
     VARIANT_ESP32C2,
@@ -51,6 +51,7 @@ from esphome.const import (
     PLATFORM_ESP32,
     PLATFORM_ESP8266,
     PLATFORM_HOST,
+    PLATFORM_LN882X,
     PLATFORM_NRF52,
     PLATFORM_RP2,
     PlatformFramework,
@@ -108,10 +109,15 @@ def validate_device(value: str) -> str:
     return value
 
 
+def _libretiny_software_bus() -> bool:
+    """LibreTiny families without a Wire library that ESPHome can use get the bit-banged bus."""
+    return CORE.is_libretiny and not libretiny.has_hardware_i2c()
+
+
 def _bus_declare_type(value: Any) -> ID:
     if CORE.is_esp32:
         return cv.declare_id(IDFI2CBus)(value)
-    if CORE.is_libretiny:
+    if _libretiny_software_bus():
         return cv.declare_id(SoftwareI2CBus)(value)
     if CORE.using_arduino:
         return cv.declare_id(ArduinoI2CBus)(value)
@@ -136,8 +142,11 @@ def _rp2040_i2c_controller(pin: int) -> int:
 def _i2c_pin_number(value: Any) -> Any:
     # The software bus on LibreTiny drives the pins through the GPIO pin objects and
     # switches them between input with pull-up and output at runtime.
-    if CORE.is_libretiny:
+    if _libretiny_software_bus():
         return pins.internal_gpio_input_pullup_pin_schema(value)
+    if CORE.is_libretiny:
+        # LibreTiny pins have one direction; Wire takes the pins as numbers and routes them itself
+        return pins.internal_gpio_output_pin_number(value)
     return pins.internal_gpio_pin_number(value)
 
 
@@ -170,7 +179,30 @@ def _validate_pins_in_bus_domain(config: ConfigType) -> None:
 
 
 def validate_config(config: ConfigType) -> ConfigType:
-    if CORE.is_libretiny:
+    if CORE.is_ln882x and not libretiny.has_hardware_i2c():
+        raise cv.Invalid(
+            f"I2C on LN882H needs LibreTiny {libretiny.LN882H_WIRE_VERSION} or later"
+        )
+    if CORE.is_libretiny and libretiny.has_hardware_i2c():
+        # Wire routes SDA / SCL to any two I2C-capable pins; there are no default pins
+        for key in (CONF_SDA, CONF_SCL):
+            if key not in config:
+                raise cv.Invalid(f"'{key}' is required on this platform", [key])
+        for key, role in ((CONF_SDA, "SDA"), (CONF_SCL, "SCL")):
+            usable = libretiny.get_i2c_pins(role)
+            if usable and config[key] not in usable:
+                raise cv.Invalid(
+                    f"Pin {config[key]} cannot be I2C {role} on this board; "
+                    f"usable pins: {', '.join(map(str, sorted(usable)))}",
+                    [key],
+                )
+        if config[CONF_SDA] == config[CONF_SCL]:
+            raise cv.Invalid("SDA and SCL must be different pins", [CONF_SCL])
+        if not 1 <= int(config[CONF_FREQUENCY]) <= 400000:
+            raise cv.Invalid(
+                "The frequency must be between 1Hz and 400kHz", [CONF_FREQUENCY]
+            )
+    elif CORE.is_libretiny:
         if int(config[CONF_FREQUENCY]) < 1:
             raise cv.Invalid("The frequency must be at least 1Hz", [CONF_FREQUENCY])
         # no default pins on LibreTiny, the bus is bit-banged on any two GPIOs
@@ -259,6 +291,7 @@ CONFIG_SCHEMA = cv.All(
                 nrf52="100kHz",
                 host="50kHz",
                 bk72xx="100kHz",
+                ln882x="100kHz",
             ): cv.All(
                 cv.frequency,
                 cv.float_range(min=0, min_included=False),
@@ -285,6 +318,7 @@ CONFIG_SCHEMA = cv.All(
             PLATFORM_BK72XX,
             PLATFORM_ESP32,
             PLATFORM_ESP8266,
+            PLATFORM_LN882X,
             PLATFORM_RP2,
             PLATFORM_NRF52,
             PLATFORM_HOST,
@@ -299,6 +333,8 @@ def _final_validate(config: ConfigType) -> None:
     full_config = fv.full_config.get()[DOMAIN]
     if CORE.using_zephyr and len(full_config) > 1:
         raise cv.Invalid("Second i2c is not implemented on Zephyr yet")
+    if CORE.is_ln882x and len(full_config) > 1:
+        raise cv.Invalid("LN882H has one I2C controller; configure a single i2c bus")
     if CORE.is_rp2:
         if len(full_config) > 2:
             raise cv.Invalid(
@@ -417,7 +453,7 @@ async def to_code(config: ConfigType) -> None:
         if (timeout := config.get(CONF_TIMEOUT)) is not None:
             cg.add(var.set_timeout(int(timeout.total_microseconds)))
         cg.add_optional(var.set_lp_mode, config.get(CONF_LOW_POWER_MODE))
-    elif CORE.is_libretiny:
+    elif _libretiny_software_bus():
         var = cg.new_Pvariable(config[CONF_ID])
         await cg.register_component(var, config)
 
@@ -440,7 +476,8 @@ async def to_code(config: ConfigType) -> None:
         cg.add(var.set_scan(config[CONF_SCAN]))
         if (timeout := config.get(CONF_TIMEOUT)) is not None:
             cg.add(var.set_timeout(int(timeout.total_microseconds)))
-        if CORE.using_arduino and not CORE.is_esp32:
+        # LibreTiny builds its Wire library with the core; as a library dependency PlatformIO would look it up
+        if CORE.using_arduino and not CORE.is_esp32 and not CORE.is_libretiny:
             cg.add_library("Wire", None)
         cg.add_optional(var.set_lp_mode, config.get(CONF_LOW_POWER_MODE))
 

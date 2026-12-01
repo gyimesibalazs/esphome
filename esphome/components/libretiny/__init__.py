@@ -256,6 +256,28 @@ def has_pwm() -> bool:
     return True
 
 
+# The same LibreTiny release brings a Wire library that ESPHome's Arduino I2C bus can use on LN882H (rewritten on the
+# SDK's hal_i2c, with NACKed addresses detected): before it, scans found absent devices and reads returned 0xFF.
+LN882H_WIRE_VERSION = LN882H_PWM_VERSION
+
+
+def has_hardware_i2c() -> bool:
+    """True when ESPHome drives the I2C bus through the family's Wire library: LN882H from LN882H_WIRE_VERSION."""
+    if get_libretiny_family() == FAMILY_LN882H:
+        return CORE.framework_version >= LN882H_WIRE_VERSION
+    return False
+
+
+def get_i2c_pins(role: str) -> set[int]:
+    """Pins of the board that Wire can route I2C0 `role` ("SDA" / "SCL") to; empty for a board without pin data."""
+    name = f"WIRE0_{role}"
+    return {
+        pin
+        for key, pin in get_board_pins().items()
+        if key == name or key.startswith(f"{name}_")
+    }
+
+
 def only_on_family(*, supported=None, unsupported=None):
     """Config validator for features only available on some LibreTiny families."""
     if supported is not None and not isinstance(supported, list):
