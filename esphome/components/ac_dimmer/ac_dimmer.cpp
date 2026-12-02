@@ -14,6 +14,10 @@
 #include "hw_timer_esp_idf.h"
 #endif
 
+#ifdef USE_AC_DIMMER_BK72XX_PWM
+#include "hw_pwm_bk72xx.h"
+#endif
+
 namespace esphome::ac_dimmer {
 
 ESPHOME_LOG_TAG(TAG, "ac_dimmer");
@@ -82,6 +86,125 @@ static void esp8266_timer_in(uint32_t us);
 static constexpr uint32_t TIMER_FREQUENCY_HZ = 1000000;
 /// Timer interrupt interval in microseconds
 static constexpr uint64_t TIMER_INTERVAL_US = 50;
+#endif
+
+#ifdef USE_AC_DIMMER_BK72XX_PWM
+/// A PWM period starts this long before its crossing; the start of a period also ends any pulse still on
+static constexpr int32_t PWM_LEAD_US = 1000;
+/// No pulse edge closer than this to the ends of its PWM period
+static constexpr int32_t PWM_EDGE_MARGIN_US = 50;
+/// The PWM period before the first lock
+static constexpr uint32_t PWM_IDLE_PERIOD_US = 10000;
+
+/// The PWM backend drives one dimmer: the length (counts - 1) of the period the hardware runs or has taken last, and
+/// the pulse loaded for the next period (on time after its crossing, 0 for none)
+static uint32_t pwm_t4 = 0;       // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+static uint16_t pwm_next_on = 0;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
+/// Gate window of a half cycle in µs after its crossing; false for no pulse
+static bool IRAM_ATTR HOT pwm_window(AcDimmerDataStore *d, int32_t period, int32_t *on, int32_t *off) {
+  const uint16_t value = d->value;
+  if (value == 0 || value == VALUE_FULL_ON)
+    return false;
+  const int32_t min_us = period * d->min_power / 1000;
+  if (d->init_cycle) {
+    // a full half cycle
+    d->init_cycle = false;
+    *on = MIN_ENABLE_TIME_US;
+    *off = period;
+  } else if (d->method == DIM_METHOD_TRAILING) {
+    *on = MIN_ENABLE_TIME_US;
+    *off = std::max<int32_t>(10, value * (period - min_us) / VALUE_FULL_ON + min_us);
+  } else {
+    *on = std::max<int32_t>(MIN_ENABLE_TIME_US, ((VALUE_FULL_ON - value) * (period - min_us)) / VALUE_FULL_ON);
+    *off = d->method == DIM_METHOD_LEADING_PULSE ? std::max<int32_t>(*on + GATE_ENABLE_TIME, period / 10) : period;
+  }
+  return true;
+}
+
+/// End of a PWM period (the interrupt): ends the half cycles whose crossing has passed or is near, then places the
+/// period after the one now starting around its predicted crossing and loads its pulse
+static void IRAM_ATTR HOT pwm_period_end() {
+  AcDimmerDataStore *d = all_dimmers[0];
+  uint32_t now;
+  if (d == nullptr || !bk72xx_clock_us(&now))
+    return;
+  if (d->value == VALUE_FULL_ON) {
+    bk72xx_gate_mode(BK72XX_GATE_HIGH);
+  } else if (d->phase != ZERO_CROSS_PHASE_LOCKED) {
+    bk72xx_gate_mode(BK72XX_GATE_LOW);
+  }
+  if (d->phase != ZERO_CROSS_PHASE_LOCKED) {
+    d->gate_fired = false;
+    pwm_next_on = 0;
+    return;
+  }
+  const int32_t period = d->period;
+  // The period now starting belongs to the crossing `lead` from now: zc_at moves on to it. Its edge is then taken
+  // as this crossing's, also when it comes early.
+  while (static_cast<int32_t>(now + PWM_LEAD_US - d->zc_at) >= period / 2) {
+    d->zc_at += period;
+    if (d->edge_now) {
+      d->misses = 0;
+    } else if (++d->misses >= MAX_MISSES) {
+      d->phase = ZERO_CROSS_PHASE_NONE;
+      d->gate_fired = false;
+      pwm_next_on = 0;
+      if (d->value != VALUE_FULL_ON)
+        bk72xx_gate_mode(BK72XX_GATE_LOW);
+      return;
+    }
+    d->edge_now = d->edge_next;
+    d->edge_next = false;
+  }
+  // The running period carries the pulse loaded last time (for the gate noise check)
+  d->enable_time_us = pwm_next_on;
+  d->gate_fired = pwm_next_on != 0;
+
+  if (bk72xx_pwm_pending())
+    return;  // the last load is not taken yet: wait for the next period
+  const uint32_t counter = bk72xx_pwm_counter();
+  if (!bk72xx_clock_us(&now))
+    return;
+  const uint32_t next_start = now - counter / BK72XX_COUNTS_PER_US + (pwm_t4 + 1) / BK72XX_COUNTS_PER_US;
+  // The crossing of the next period: the predicted one nearest to `lead` after its start
+  const int32_t diff = static_cast<int32_t>(next_start + PWM_LEAD_US - d->zc_at);
+  const int32_t n = (diff + (diff >= 0 ? period / 2 : -period / 2)) / period;
+  const int32_t zc_off = static_cast<int32_t>(d->zc_at + n * period - next_start);
+  // The next period ends `lead` before the crossing after; its length moves by at most an eighth of a half cycle
+  const int32_t len = std::clamp<int32_t>(zc_off + period - PWM_LEAD_US, period - period / 8, period + period / 8);
+  const uint32_t t4 = static_cast<uint32_t>(len) * BK72XX_COUNTS_PER_US - 1;
+
+  int32_t on = 0;
+  int32_t off = 0;
+  bool pulse = pwm_window(d, period, &on, &off);
+  if (pulse) {
+    // The period's own start ends the pulse anyway: a pulse to the crossing is cut there
+    on += zc_off;
+    off = std::min<int32_t>(off + zc_off, len - PWM_EDGE_MARGIN_US);
+    pulse = on >= PWM_EDGE_MARGIN_US && off >= on + static_cast<int32_t>(GATE_ENABLE_TIME);
+  }
+  const bool running_pulse = pwm_next_on != 0;
+  if (pulse) {
+    bk72xx_pwm_load(on * BK72XX_COUNTS_PER_US, off * BK72XX_COUNTS_PER_US, t4);
+    pwm_next_on = on - zc_off;
+  } else {
+    bk72xx_pwm_load(0, 0, t4);
+    pwm_next_on = 0;
+  }
+  pwm_t4 = t4;
+  if (d->value == VALUE_FULL_ON) {
+    bk72xx_gate_mode(BK72XX_GATE_HIGH);
+  } else if (pulse && running_pulse) {
+    // Only while the running period and the next both carry a pulse: T1 = T2 = 0 is no "no pulse" for the hardware
+    bk72xx_gate_mode(BK72XX_GATE_PWM);
+  } else if (pulse && bk72xx_gate_high()) {
+    // Leaving fully on: the period now running has no pulse loaded. Keep the gate on through it, one more full half
+    // cycle, instead of a dark one (a visible flash at 100 % -> 99 %); the pulses take over from the next period.
+  } else {
+    bk72xx_gate_mode(BK72XX_GATE_LOW);
+  }
+}
 #endif
 
 /// Function called from timer interrupt
@@ -271,7 +394,7 @@ void IRAM_ATTR HOT AcDimmerDataStore::track_edge(uint32_t now, const AcDimmerDat
 /// GPIO interrupt routine, called when ZC pin triggers
 void IRAM_ATTR HOT AcDimmerDataStore::gpio_intr([[maybe_unused]] uint32_t now,
                                                 [[maybe_unused]] const AcDimmerDataStore *noise_from) {
-#if defined(USE_ESP8266) || defined(USE_ESP32)
+#if defined(USE_ESP8266) || defined(USE_ESP32) || defined(USE_AC_DIMMER_BK72XX_PWM)
   this->zero_cross_edge(now, noise_from);
 #else
   // No dimmer timer on this platform: only fully on and fully off work, switched at the crossing
@@ -329,7 +452,13 @@ void IRAM_ATTR HOT AcDimmerDataStore::s_gpio_intr(AcDimmerDataStore *store) {
   // However, the user expects that multiple dimmers sharing the same ZC pin will work.
   // We solve this in a bit of a hacky way: On each pin interrupt, we check all dimmers
   // if any of them are using the same ZC pin, and also trigger the interrupt for *them*.
+#ifdef USE_AC_DIMMER_BK72XX_PWM
+  uint32_t now;
+  if (!bk72xx_clock_us(&now))
+    return;  // the clock could not be read: the tracker treats the edge as missed
+#else
   const uint32_t now = micros();
+#endif
   // The detector also picks up the other dimmers' gates: noise after any of them is no crossing
   const AcDimmerDataStore *noise_from = nullptr;
   for (auto *dimmer : all_dimmers) {
@@ -400,6 +529,14 @@ void IRAM_ATTR HOT AcDimmerDataStore::s_timer_intr() { run_timers(micros()); }
 void AcDimmer::setup() {
   this->gate_pin_->setup();
   this->store_.gate_pin = this->gate_pin_->to_isr();
+#ifdef USE_AC_DIMMER_BK72XX_PWM
+  // One dimmer (config validation): the PWM drives the gate from here on
+  pwm_t4 = PWM_IDLE_PERIOD_US * BK72XX_COUNTS_PER_US - 1;
+  if (!bk72xx_pwm_begin(this->gate_pin_->get_pin(), PWM_IDLE_PERIOD_US, &pwm_period_end)) {
+    this->mark_failed(LOG_STR("PWM init failed"));
+    return;
+  }
+#endif
   this->store_.zero_cross_pin_number = this->zero_cross_pin_->get_pin();
   this->store_.min_power = static_cast<uint16_t>(this->min_power_ * 1000);
   this->min_power_ = 0;

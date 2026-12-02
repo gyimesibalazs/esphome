@@ -1,9 +1,18 @@
 from esphome import pins
 import esphome.codegen as cg
 from esphome.components import output
+from esphome.components.libretiny import get_libretiny_family
+from esphome.components.libretiny.const import FAMILY_BK7231N
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, CONF_METHOD, CONF_MIN_POWER
+from esphome.const import (
+    CONF_ID,
+    CONF_METHOD,
+    CONF_MIN_POWER,
+    CONF_NUMBER,
+    CONF_PLATFORM,
+)
 from esphome.core import CORE
+import esphome.final_validate as fv
 from esphome.types import ConfigType
 
 CODEOWNERS = ["@glmnet"]
@@ -47,12 +56,45 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
+# BK7231N pins with a PWM channel (PWM0..PWM5)
+BK72XX_PWM_GPIOS = (6, 7, 8, 9, 24, 26)
+
+
+def _uses_bk72xx_pwm() -> bool:
+    # Only the BK7231N's PWM block is known to work here; the other BK72xx chips switch on / off at the crossing
+    return CORE.is_bk72xx and get_libretiny_family() == FAMILY_BK7231N
+
+
+def _final_validate(config: ConfigType) -> ConfigType:
+    if not _uses_bk72xx_pwm():
+        return config
+    if config[CONF_GATE_PIN][CONF_NUMBER] not in BK72XX_PWM_GPIOS:
+        raise cv.Invalid(
+            f"On {FAMILY_BK7231N} the gate pin must have a PWM channel: "
+            + ", ".join(f"P{gpio}" for gpio in BK72XX_PWM_GPIOS),
+            path=[CONF_GATE_PIN],
+        )
+    dimmers = [
+        out
+        for out in fv.full_config.get().get("output", [])
+        if out.get(CONF_PLATFORM) == "ac_dimmer"
+    ]
+    if len(dimmers) > 1:
+        raise cv.Invalid(f"Only one ac_dimmer is supported on {FAMILY_BK7231N}")
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
+
+
 async def to_code(config: ConfigType) -> None:
     if CORE.is_esp32:
         from esphome.components.esp32 import include_builtin_idf_component
 
         # Re-enable the gptimer driver (excluded by default to save compile time)
         include_builtin_idf_component("esp_driver_gptimer")
+    elif _uses_bk72xx_pwm():
+        cg.add_define("USE_AC_DIMMER_BK72XX_PWM")
 
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
